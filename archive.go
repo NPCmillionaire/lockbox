@@ -275,7 +275,7 @@ func validateSymlinkTarget(rootDir, linkPath, target string) error {
 	if target == "" {
 		return errors.New("empty symlink target")
 	}
-	if filepath.IsAbs(target) {
+	if filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") || filepath.VolumeName(target) != "" {
 		return fmt.Errorf("unsafe absolute symlink target %q", target)
 	}
 	resolved := filepath.Clean(filepath.Join(filepath.Dir(linkPath), target))
