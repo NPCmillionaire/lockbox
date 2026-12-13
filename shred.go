@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 const shredNote = "note: on SSDs, USB flash and APFS, overwriting can't guarantee old copies of blocks are gone.\n" +
@@ -34,6 +33,14 @@ func planShred(root string) (*shredPlan, error) {
 	p := &shredPlan{}
 	err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// If a subdirectory is unreadable (e.g. chmod 000/100), make it
+			// accessible so we can still plan and destroy it cleanly.
+			if os.IsPermission(err) && d != nil && d.IsDir() {
+				if chmodErr := os.Chmod(path, 0o700); chmodErr == nil {
+					p.dirs = append(p.dirs, path)
+					return nil
+				}
+			}
 			return err
 		}
 		if d.IsDir() {
@@ -51,23 +58,33 @@ func planShred(root string) (*shredPlan, error) {
 	return p, err
 }
 
-// refuseDangerous blocks obvious foot-guns: /, $HOME, and mount points
+// refuseDangerous blocks obvious foot-guns: /, $HOME, drive roots, and mount points
 // (shred the contents of a drive, not the drive's root).
 func refuseDangerous(abs string) error {
 	home, _ := os.UserHomeDir()
-	if abs == "/" || abs == home || abs == filepath.Dir(abs) {
+	clean := filepath.Clean(abs)
+	if clean == "/" || (home != "" && clean == filepath.Clean(home)) || clean == filepath.Dir(clean) {
 		return fmt.Errorf("refusing to shred %s", abs)
 	}
-	var st, pst syscall.Stat_t
-	if syscall.Lstat(abs, &st) == nil && syscall.Stat(filepath.Dir(abs), &pst) == nil {
-		if st.Mode&syscall.S_IFMT == syscall.S_IFDIR && st.Dev != pst.Dev {
-			return fmt.Errorf("refusing to shred %s: it is a mount point", abs)
-		}
+	if isMountPoint(clean) {
+		return fmt.Errorf("refusing to shred %s: it is a mount point", abs)
 	}
 	return nil
 }
 
 func (p *shredPlan) run(passes int, log io.Writer) error {
+	// Ensure all directories are writable/traversable (shallowest first) so
+	// read-only subdirectories don't block file overwrites or renames.
+	shallow := append([]string(nil), p.dirs...)
+	sort.Slice(shallow, func(i, j int) bool {
+		return strings.Count(shallow[i], string(filepath.Separator)) < strings.Count(shallow[j], string(filepath.Separator))
+	})
+	for _, d := range shallow {
+		if info, err := os.Lstat(d); err == nil && info.Mode().Perm()&0o700 != 0o700 {
+			_ = os.Chmod(d, info.Mode().Perm()|0o700)
+		}
+	}
+
 	for i, f := range p.files {
 		fmt.Fprintf(log, "\r[%d/%d] shredding", i+1, len(p.files))
 		if err := shredFile(f, passes); err != nil {
@@ -79,10 +96,11 @@ func (p *shredPlan) run(passes int, log io.Writer) error {
 		fmt.Fprintln(log)
 	}
 	// Deepest directories first.
-	sort.Slice(p.dirs, func(i, j int) bool {
-		return strings.Count(p.dirs[i], string(filepath.Separator)) > strings.Count(p.dirs[j], string(filepath.Separator))
+	deep := append([]string(nil), p.dirs...)
+	sort.Slice(deep, func(i, j int) bool {
+		return strings.Count(deep[i], string(filepath.Separator)) > strings.Count(deep[j], string(filepath.Separator))
 	})
-	for _, d := range p.dirs {
+	for _, d := range deep {
 		if err := scrubName(d); err != nil {
 			return fmt.Errorf("%s: %w", d, err)
 		}
@@ -101,11 +119,11 @@ func shredFile(path string, passes int) error {
 	if !info.Mode().IsRegular() {
 		return os.Remove(path)
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+	if hasMultipleHardLinks(info) {
 		fmt.Fprintf(os.Stderr, "\nwarning: %s has other hard links; their data is overwritten too\n", path)
 	}
 	if info.Mode().Perm()&0o200 == 0 {
-		os.Chmod(path, info.Mode().Perm()|0o200)
+		_ = os.Chmod(path, info.Mode().Perm()|0o200)
 	}
 	if err := overwrite(path, info.Size(), passes); err != nil {
 		return err
