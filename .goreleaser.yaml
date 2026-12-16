@@ -1,0 +1,112 @@
+version: 2
+
+project_name: lockbox
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: lockbox
+    main: .
+    binary: lockbox
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }}
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64, arm]
+    goarm: ["7"]
+    ignore:
+      - goos: darwin
+        goarch: arm
+      - goos: windows
+        goarch: arm
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+nfpms:
+  - id: packages
+    package_name: lockbox
+    vendor: "legit{biz} —research"
+    homepage: https://research.legitbiz.xyz/tools/lockbox/
+    maintainer: "legit{biz} —research <research@legitbiz.xyz>"
+    description: Encrypt folders into age vaults, shred originals, share zero-knowledge links.
+    license: MIT
+    formats: [deb, rpm]
+    file_name_template: "{{ .ConventionalFileName }}"
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  github:
+    owner: legitbizXYZ
+    name: lockbox
+  footer: |
+    verify: `gh attestation verify <file> --repo legitbizXYZ/lockbox` and `sha256sum -c checksums.txt`
+
+# Homebrew formula in legitbizXYZ/homebrew-tap, pushed with a deploy key (secret TAP_DEPLOY_KEY).
+brews:
+  - name: lockbox
+    repository:
+      owner: legitbizXYZ
+      name: homebrew-tap
+      branch: main
+      git:
+        url: git@github.com:legitbizXYZ/homebrew-tap.git
+        private_key: '{{ index .Env "TAP_DEPLOY_KEY" }}'
+    directory: Formula
+    homepage: https://github.com/legitbizXYZ/lockbox
+    description: Encrypt folders into age vaults, shred originals, share zero-knowledge links
+    license: MIT
+    commit_author:
+      name: legitbiz-release
+      email: research@legitbiz.xyz
+    commit_msg_template: "lockbox {{ .Tag }}"
+    skip_upload: '{{ if not (index .Env "TAP_DEPLOY_KEY") }}true{{ end }}'
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/lockbox version")
+
+# AUR lockbox-bin, pushed with an AUR SSH key (secret AUR_KEY). Skipped when the secret is not set.
+aurs:
+  - name: lockbox-bin
+    homepage: https://github.com/legitbizXYZ/lockbox
+    description: Encrypt folders into age vaults, shred originals, share zero-knowledge links
+    maintainers:
+      - "legit{biz} research <research at legitbiz dot xyz>"
+    license: MIT
+    private_key: '{{ index .Env "AUR_KEY" }}'
+    git_url: ssh://aur@aur.archlinux.org/lockbox-bin.git
+    provides: [lockbox]
+    conflicts: [lockbox]
+    commit_author:
+      name: legitbiz-release
+      email: research@legitbiz.xyz
+    skip_upload: '{{ if not (index .Env "AUR_KEY") }}true{{ end }}'
+    package: |-
+      install -Dm755 "./lockbox" "${pkgdir}/usr/bin/lockbox"
+      install -Dm644 "./LICENSE" "${pkgdir}/usr/share/licenses/lockbox/LICENSE"

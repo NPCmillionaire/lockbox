@@ -2,7 +2,7 @@
 
 **Encrypt folders into a single `.lbx` vault, inspect or re-key without touching disk, shred originals, and share zero-knowledge links (CLI, QR code, or in-browser decryptor).**
 
-[![CI](https://github.com/NPCmillionaire/lockbox/actions/workflows/ci.yml/badge.svg)](https://github.com/NPCmillionaire/lockbox/actions/workflows/ci.yml)
+[![CI](https://github.com/legitbizXYZ/lockbox/actions/workflows/ci.yml/badge.svg)](https://github.com/legitbizXYZ/lockbox/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Format: age v1](https://img.shields.io/badge/format-age%20v1%20compatible-black)
@@ -38,21 +38,34 @@ age -d secrets.lbx | tar xz
 
 ## Install
 
+### Homebrew (macOS, Linux)
+```sh
+brew install legitbizXYZ/tap/lockbox
+```
+
+### Arch Linux (AUR)
+```sh
+yay -S lockbox-bin
+```
+
+### Debian / Fedora
+Download the `.deb` or `.rpm` from [GitHub Releases](https://github.com/legitbizXYZ/lockbox/releases) and install it with `sudo apt install ./lockbox_*.deb` or `sudo dnf install ./lockbox-*.rpm`.
+
 ### From Go
 ```sh
-go install github.com/npcmillionaire/lockbox@latest
+go install github.com/legitbizXYZ/lockbox@latest
 ```
 
 ### From Source
 ```sh
-git clone https://github.com/NPCmillionaire/lockbox.git
+git clone https://github.com/legitbizXYZ/lockbox.git
 cd lockbox
 make build
 sudo mv lockbox /usr/local/bin/
 ```
 
 ### Prebuilt Binaries
-Download the static binary for macOS (`arm64`/`amd64`), Linux (`amd64`/`arm64`/`arm`), or Windows (`amd64`/`arm64`) from [GitHub Releases](https://github.com/NPCmillionaire/lockbox/releases).
+Download the static binary for macOS (`arm64`/`amd64`), Linux (`amd64`/`arm64`/`arm`), or Windows (`amd64`/`arm64`) from [GitHub Releases](https://github.com/legitbizXYZ/lockbox/releases). Every release ships `checksums.txt` and a build provenance attestation: `gh attestation verify lockbox_*.tar.gz --repo legitbizXYZ/lockbox`.
 
 ---
 

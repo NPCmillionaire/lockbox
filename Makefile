@@ -1,6 +1,6 @@
 # make usb DEST=/Volumes/MYDRIVE -> installs cross-platform binaries & recovery guide onto a USB drive
 DIST    := dist
-VERSION ?= 2.0.0
+VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64

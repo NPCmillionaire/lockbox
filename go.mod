@@ -1,4 +1,4 @@
-module github.com/npcmillionaire/lockbox
+module github.com/legitbizXYZ/lockbox
 
 go 1.27.3
 
