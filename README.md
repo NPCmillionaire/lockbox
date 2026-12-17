@@ -372,6 +372,28 @@ lockbox drive status USB             # vaults, kit, anything still unsealed
 
 > Files that were stored on a flash drive as plaintext may survive in old blocks even after shredding. For long-held secrets, seal the drive, copy the vault off, reformat the drive, and copy the vault back. Data you lock straight onto the drive (below) never has this problem.
 
+### Hidden stash (two passphrases)
+
+`lockbox stash` makes one file of random-looking bytes with two volumes inside: a **decoy** and a **secret**, each behind its own passphrase. Whichever passphrase you type decides which volume opens, and nothing in the file shows that a second volume exists.
+
+```sh
+lockbox stash create USB --decoy ~/vacation --secret ~/real   # sizes: --size 8G --hidden 3G
+lockbox stash ls   /Volumes/USB/~WRL1234.tmp
+lockbox stash open /Volumes/USB/~WRL1234.tmp -o ./out
+lockbox stash put  /Volumes/USB/~WRL1234.tmp ./newfiles        # replaces that volume's contents
+lockbox stash find USB                                          # if you forget the file's name
+```
+
+Writing to the decoy asks for the secret passphrase too, so the secret volume can't be overwritten by accident. `put` rewrites a volume in place: if it's interrupted, that volume's contents are lost, so keep a backup. Stashes are lockbox's own format, so plain `age` can't open them.
+
+### Key file (second factor)
+
+`lockbox keyfile create USB` writes a random key file. Passing `--keyfile <path>` (or setting `LOCKBOX_KEYFILE`) on any command mixes it into the passphrase, so the passphrase alone opens nothing. Anyone who copies the file has that factor. A vault locked with a key file **can't be opened by the plain `age` tool**, and losing the file loses the vault, so back it up.
+
+### Guard (dead-man switch)
+
+`lockbox guard arm USB` runs in the background. If the stick is removed or swapped, or the disarm PIN is typed wrong too many times, it clears the clipboard and destroys open `lockbox open` sessions on this computer. With `--wipe <path>` it also shreds that path, and with `--poweroff` it shuts the computer down. `--new-drives` triggers when any other drive appears. Stand it down with `lockbox guard disarm` (asks for the PIN). A normal logout or shutdown only clears the clipboard. `SIGKILL` or power loss defeats it. Try `--test` first: it reports what it would do and destroys nothing.
+
 ### The manual way
 
 Turn any standard USB flash drive into a **self-contained, cross-platform cold-storage vault** that works on macOS, Linux, and Windows with zero software pre-installed — and stays decryptable decades from now with standard `age`.

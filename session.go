@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -112,16 +113,17 @@ func fingerprint(root string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
-func (s *editSession) changed() (bool, error) {
+func (s *editSession) changed() (bool, string, error) {
 	now, err := fingerprint(s.root)
-	return now != s.before, err
+	return now != s.before, now, err
 }
 
 // save re-locks the plaintext if it changed, then shreds the session. If the
 // vault was modified elsewhere meanwhile, the edit goes to a new file instead.
 // On error nothing is shredded, so no work is lost.
 func (s *editSession) save(pb *progressBar) (out string, changed bool, err error) {
-	if changed, err = s.changed(); err != nil {
+	changed, snap, err := s.changed()
+	if err != nil {
 		return "", false, err
 	}
 	if !changed {
@@ -138,6 +140,13 @@ func (s *editSession) save(pb *progressBar) (out string, changed bool, err error
 	pb.Reset("re-locking", measureTree(s.root, opts))
 	if err := sealTo(s.root, tmp, s.recips, s.verify, opts); err != nil {
 		return "", true, err
+	}
+	// If anything touched the files while they were being sealed (an app
+	// still saving, or the guard shredding them), what was sealed may be a
+	// mix; don't let it replace the vault.
+	if after, err := fingerprint(s.root); err != nil || after != snap {
+		os.Remove(tmp)
+		return "", true, errors.New("the files changed while being re-locked; nothing was replaced, try again")
 	}
 	if st, err := os.Stat(s.vault); err == nil {
 		_ = os.Chmod(tmp, st.Mode().Perm())

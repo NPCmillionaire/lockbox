@@ -4,7 +4,7 @@ release notes for each version are on [GitHub Releases](https://github.com/legit
 
 ## Unreleased
 
-- `lockbox guard arm <drive>`: usbkill-style dead-man switch; removing or swapping the USB stick destroys open vault sessions, clears the clipboard, and can shred paths or power off
+- `lockbox guard arm|status|disarm`: usbkill-style dead-man switch that runs in the background; removing or swapping the USB stick (or, optionally, any new drive, or too many wrong PINs) destroys open vault sessions, clears the clipboard, and can shred paths or power off. Disarm needs a PIN
 
 - `lockbox keyfile create` and global `--keyfile` / `$LOCKBOX_KEYFILE`: use a key file (e.g. on a USB stick) as a second factor; with a stash it applies to the secret volume only
 - `hardware/pico`: planning note for a Raspberry Pi Pico hardware token
@@ -25,6 +25,8 @@ release notes for each version are on [GitHub Releases](https://github.com/legit
 - `lockbox add` / `lockbox rm`: change a vault's contents without unlocking it to disk; `a` / `x` in the app's Peek screen
 - `lockbox cat --clip [--clear N]`: copy a secret to the clipboard and clear it afterwards (only if it's still ours); `c` in the app's file viewer
 - `lockbox verify`: fully decrypt and check vaults without writing anything
+- guard hardening: requests to the background guard need a token from its private state file, so other local users or programs can't trigger it with wrong PINs; a drive must be missing for 3 checks in a row before it fires; a plain kill (logout/shutdown) only clears the clipboard
+- `lockbox open`: if the files change while they're being re-locked, the vault isn't replaced
 
 ## v1.0.0
 
