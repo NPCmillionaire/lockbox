@@ -189,6 +189,13 @@ type localShareInfo struct {
 // been downloaded `downloads` times (0 = until Ctrl-C). If webUI is true, it
 // also serves a zero-knowledge browser decryptor at /<token>.
 func serveLocal(path, addr string, downloads int, webUI bool, label string, hostOverride []string, onReady func(info localShareInfo)) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return serveLocalCtx(ctx, path, addr, downloads, webUI, label, hostOverride, onReady)
+}
+
+// serveLocalCtx is serveLocal that stops when ctx is cancelled.
+func serveLocalCtx(ctx context.Context, path, addr string, downloads int, webUI bool, label string, hostOverride []string, onReady func(info localShareInfo)) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -208,23 +215,7 @@ func serveLocal(path, addr string, downloads int, webUI bool, label string, host
 	)
 	finish := func() { doneOnce.Do(func() { close(done) }) }
 
-	mux := http.NewServeMux()
-	if webUI {
-		page := renderWebReceiver(blobRoute, "", label)
-		mux.HandleFunc(webRoute, func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			exhausted := downloads > 0 && claimed >= downloads && inFlight == 0
-			mu.Unlock()
-			if exhausted {
-				http.Error(w, "gone", http.StatusGone)
-				return
-			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = io.WriteString(w, page)
-		})
-	}
-	mux.HandleFunc(blobRoute, func(w http.ResponseWriter, r *http.Request) {
+	serveBlob := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -268,8 +259,30 @@ func serveLocal(path, addr string, downloads int, webUI bool, label string, host
 		if _, err := io.Copy(w, f); err != nil {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "downloaded by %s (%d)\n", r.RemoteAddr, slot)
-	})
+		fmt.Fprintf(notices, "downloaded by %s (%d)\n", r.RemoteAddr, slot)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(blobRoute, serveBlob)
+	if webUI {
+		page := renderWebReceiver(blobRoute, "", label)
+		mux.HandleFunc(webRoute, func(w http.ResponseWriter, r *http.Request) {
+			// lockbox fetch asks for the browser link too: hand it the file.
+			if strings.HasPrefix(r.UserAgent(), "lockbox/") {
+				serveBlob(w, r)
+				return
+			}
+			mu.Lock()
+			exhausted := downloads > 0 && claimed >= downloads && inFlight == 0
+			mu.Unlock()
+			if exhausted {
+				http.Error(w, "gone", http.StatusGone)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = io.WriteString(w, page)
+		})
+	}
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -293,13 +306,10 @@ func serveLocal(path, addr string, downloads int, webUI bool, label string, host
 	}
 	onReady(info)
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	defer signal.Stop(sig)
 	go func() {
 		select {
 		case <-done:
-		case <-sig:
+		case <-ctx.Done():
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -511,8 +521,8 @@ func fetchLink(link string, maxBytes int64, pb *progressBar) (*os.File, string, 
 	if resp.ContentLength > maxBytes {
 		return nil, "", fmt.Errorf("remote file (%s) exceeds max download size (%s)", humanBytes(resp.ContentLength), humanBytes(maxBytes))
 	}
-	if pb != nil && resp.ContentLength > 0 {
-		pb.total = resp.ContentLength
+	if resp.ContentLength > 0 {
+		pb.SetTotal(resp.ContentLength)
 	}
 
 	// Validate magic header BEFORE buffering the full payload to disk.

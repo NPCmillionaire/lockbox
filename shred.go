@@ -64,7 +64,7 @@ func refuseDangerous(abs string) error {
 	home, _ := os.UserHomeDir()
 	clean := filepath.Clean(abs)
 	if clean == "/" || (home != "" && clean == filepath.Clean(home)) || clean == filepath.Dir(clean) {
-		return fmt.Errorf("refusing to shred %s", abs)
+		return fmt.Errorf("refusing to shred %s: that's a root or home folder", abs)
 	}
 	if isMountPoint(clean) {
 		return fmt.Errorf("refusing to shred %s: it is a mount point", abs)
@@ -72,7 +72,9 @@ func refuseDangerous(abs string) error {
 	return nil
 }
 
-func (p *shredPlan) run(passes int, log io.Writer) error {
+// run destroys everything in the plan. pb (may be nil) counts bytes overwritten
+// across all passes, so its total should be p.bytes*passes.
+func (p *shredPlan) run(passes int, pb *progressBar) error {
 	// Ensure all directories are writable/traversable (shallowest first) so
 	// read-only subdirectories don't block file overwrites or renames.
 	shallow := append([]string(nil), p.dirs...)
@@ -85,15 +87,10 @@ func (p *shredPlan) run(passes int, log io.Writer) error {
 		}
 	}
 
-	for i, f := range p.files {
-		fmt.Fprintf(log, "\r[%d/%d] shredding", i+1, len(p.files))
-		if err := shredFile(f, passes); err != nil {
-			fmt.Fprintln(log)
+	for _, f := range p.files {
+		if err := shredFile(f, passes, pb); err != nil {
 			return fmt.Errorf("%s: %w", f, err)
 		}
-	}
-	if len(p.files) > 0 {
-		fmt.Fprintln(log)
 	}
 	// Deepest directories first.
 	deep := append([]string(nil), p.dirs...)
@@ -111,7 +108,7 @@ func (p *shredPlan) run(passes int, log io.Writer) error {
 // shredFile overwrites a regular file's contents `passes` times with random
 // data (fsync after each), truncates it, renames it, then unlinks it.
 // Symlinks are removed without touching their target.
-func shredFile(path string, passes int) error {
+func shredFile(path string, passes int, pb *progressBar) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -120,18 +117,18 @@ func shredFile(path string, passes int) error {
 		return os.Remove(path)
 	}
 	if hasMultipleHardLinks(info) {
-		fmt.Fprintf(os.Stderr, "\nwarning: %s has other hard links; their data is overwritten too\n", path)
+		fmt.Fprintf(notices, "warning: %s has other hard links; their data is overwritten too\n", path)
 	}
 	if info.Mode().Perm()&0o200 == 0 {
 		_ = os.Chmod(path, info.Mode().Perm()|0o200)
 	}
-	if err := overwrite(path, info.Size(), passes); err != nil {
+	if err := overwrite(path, info.Size(), passes, pb); err != nil {
 		return err
 	}
 	return scrubName(path)
 }
 
-func overwrite(path string, size int64, passes int) error {
+func overwrite(path string, size int64, passes int, pb *progressBar) error {
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
@@ -154,6 +151,7 @@ func overwrite(path string, size int64, passes int) error {
 				return err
 			}
 			left -= int64(n)
+			pb.Add(int64(n))
 		}
 		if err := f.Sync(); err != nil { // F_FULLFSYNC on macOS
 			return err

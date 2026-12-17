@@ -24,6 +24,10 @@ age -d secrets.lbx | tar xz
   - `lockbox cat` streams a single file to stdout (pipe secrets directly without writing plaintext to disk).
   - `lockbox rekey` rotates passphrases or swaps recipients **in memory**, atomically replacing the vault.
   - `lockbox unlock --file <path>` extracts just the file(s) you need.
+  - `lockbox add` / `lockbox rm` change what's inside a vault without unlocking it to disk.
+  - `lockbox open` unlocks into a private temp folder (RAM on Linux), lets you edit, then re-locks only if something changed and shreds the copy.
+  - `lockbox cat --clip` copies a secret to the clipboard and clears it after 30 seconds.
+  - `lockbox verify` fully decrypts and checks vaults (every authentication tag and checksum) without writing anything.
 - **Zero-knowledge sharing (6 transports):**
   - `litterbox` — temporary encrypted host (1h / 12h / 24h / 72h, up to 1 GiB) with `#key` fragment.
   - `local` — LAN HTTP server with race-free `--downloads N` limit, **terminal QR code**, and **zero-CDN in-browser decryptor** (works on phones over plain HTTP!).
@@ -32,7 +36,7 @@ age -d secrets.lbx | tar xz
   - `tailscale` — auto-discovers your Tailscale MagicDNS / `100.64.0.0/10` address for private tailnet transfers.
   - `tor` — spins up an ephemeral Tor v3 `.onion` service via Tor's ControlPort and tears it down on exit.
 - **Hardened extraction & shredding:** Rejects path traversal, escaping/absolute symlinks, and decompression bombs; shreds read-only files/directories with ChaCha8 overwrite + `fsync` + random rename scrubbing while blocking `/`, `$HOME`, drive roots, and mount points.
-- **Cross-platform USB Lockbox kit:** `make usb DEST=/Volumes/DRIVE` populates a USB stick with static macOS, Linux, and Windows binaries + an auto-detecting launcher and offline recovery guide.
+- **USB drives:** `lockbox drive seal` turns everything on a stick into one verified vault, and `lockbox drive kit` adds lockbox for macOS, Linux and Windows (checksum-verified downloads) with launchers and an offline guide. Use either or both.
 
 ---
 
@@ -99,6 +103,86 @@ lockbox fetch 'https://litter.catbox.moe/abcdef.lbx#AGE-SECRET-KEY-1...'
 
 ---
 
+## Interactive App
+
+Run `lockbox` with no arguments (or `lockbox ui`) for a full-screen app that walks you through every task. You don't need to remember any flags.
+
+```
+  ▌ l  Lock      Encrypt a file or folder into a vault
+    u  Unlock    Decrypt a vault and extract its files
+    p  Peek      Look inside a vault without writing to disk
+    s  Share     Send via QR code, temporary link or HTML file
+    f  Fetch     Download and open a share link
+    r  Rekey     Change the passphrase on a vault
+    e  Edit      Open a vault in a private temp folder, then re-lock changes
+    d  Drive     Seal a USB drive and/or add the unlock kit
+    k  New key   Create a key pair for public-key locking
+    x  Shred     Overwrite and delete a file or folder for good
+```
+
+- **Built-in file picker:** use the arrow keys to move, type to filter, press `/` or `→` to open a folder, `Tab` to choose a folder and `~` to jump home. Vaults show how they're locked.
+- **Passphrases:** generate a six-word passphrase, or type your own and watch the strength meter. Lockbox checks the passphrase against the vault before doing any work.
+- **Peek:** browse a vault and read files decrypted in memory only. Nothing is written to disk. Press `a` to add files, `x` twice to remove one, and `c` while viewing a file to copy it (the clipboard clears after 30 seconds).
+- **Edit:** unlocks into a private temp folder; edit with any app, then press `Enter` to re-lock (or `d` twice to discard). The copy is shredded either way.
+- **Drive:** pick a drive, tick **Seal contents** and/or **Install the unlock kit**, and go.
+- **Share:** shows a scannable QR code and the link. Press `c` to copy the link (OSC 52). Press `Esc` to stop sharing.
+- **Shred:** shows what will be destroyed, and you type the name to confirm.
+
+The app respects `NO_COLOR` and needs no extra dependencies: it's drawn with `golang.org/x/term`.
+
+---
+
+## Settings
+
+Lockbox reads an optional config file: `~/.config/lockbox/config` (or `$XDG_CONFIG_HOME/lockbox/config`, `%AppData%\lockbox\config` on Windows, or the path in `LOCKBOX_CONFIG`). Command-line flags beat environment variables, which beat the file, which beats the built-in defaults.
+
+```ini
+[look]
+theme   = noir      # noir (emerald) | mono (bold/dim only)
+accent  = #10b981   # optional accent colour override
+color   = auto      # auto | always | never   (NO_COLOR still wins)
+symbols = unicode   # unicode (◆ ◇ ∅) | ascii ([L] [!] [-])
+mark-originals = true
+
+[lock]
+generate = false    # lock with a generated passphrase by default (--gen=false to type one)
+words    = 6
+shred    = off      # off | ask | always (after a verified lock)
+passes   = 3
+
+[share]
+via       = litterbox
+expire    = 24h
+downloads = 1
+
+[keys]
+identity = ~/.config/lockbox/key.txt   # a path, never the key itself
+```
+
+```sh
+lockbox config                     # every setting, its value and where it came from
+lockbox config set lock.words 8
+lockbox config unset lock.words
+lockbox config edit                # opens $EDITOR on a commented template
+```
+
+Every setting can also be set from the environment, for example `LOCKBOX_LOCK_WORDS=8` or `LOCKBOX_LOOK_SYMBOLS=ascii`. The app has a **Settings** screen (`o`) that edits the same file. Lockbox refuses to store passphrases or key material in the config.
+
+### Seeing what's locked
+
+Lockbox marks state with three symbols: `◆` vault, `◇` plaintext original still next to its vault, `∅` shredded.
+
+```sh
+$ lockbox status
+◆ proj.lbx  passphrase  316 B
+  ◇ proj/  original still on disk → lockbox shred proj
+1 vault · 1 original still on disk
+```
+
+`lockbox lock` ends with the same summary, and the app's file picker flags originals in amber. Add `-r` to `status` to scan subfolders.
+
+---
+
 ## Command Reference
 
 ### `lockbox lock`
@@ -141,6 +225,32 @@ Inspect vault contents **entirely in memory** — ideal on untrusted machines or
 lockbox ls  secrets.lbx [-i key]
 lockbox cat secrets.lbx path/to/secret.txt [-i key]
 lockbox cat secrets.lbx .env | grep API_KEY
+lockbox cat secrets.lbx github-token --clip          # clipboard, cleared after 30s (--clear N)
+```
+
+### `lockbox add` & `lockbox rm`
+Change what's inside a vault without unlocking it to disk. The vault is decrypted, changed and re-encrypted as a stream, verified, then swapped in atomically. Passphrase vaults keep their passphrase; key vaults are re-locked to the same key. A vault shared with several keys needs every recipient passed with `-r`.
+
+```sh
+lockbox add secrets.lbx new.env                 # replaces an existing new.env
+lockbox add secrets.lbx scans/ --to docs        # into docs/ inside the vault
+lockbox rm  secrets.lbx docs/drafts old.env
+```
+
+### `lockbox open`
+An edit session: unlock into a private `0700` temp folder (`/dev/shm` on Linux, so plaintext stays in RAM), edit with any app, press `Enter`, and lockbox re-locks only if something changed, then shreds the temp copy. Type `discard` to throw changes away; `Ctrl-C` saves rather than leaving plaintext behind. If the vault changed while you were editing, your version is saved next to it as `<name>-edited.lbx`.
+
+```sh
+lockbox open notes.lbx
+lockbox open notes.lbx --shell     # a shell in the folder; exit to re-lock
+lockbox open notes.lbx --reveal    # also show it in Finder / Explorer
+```
+
+### `lockbox verify`
+Decrypt and read every byte of one or more vaults, checking every authentication tag and the archive checksum, without writing anything. Exits 1 if any vault fails.
+
+```sh
+lockbox verify /Volumes/USB/*.lbx
 ```
 
 ### `lockbox rekey`
@@ -243,6 +353,27 @@ ALL_PROXY=socks5h://127.0.0.1:9050 lockbox fetch 'http://<id>.onion/<tok>.lbx#AG
 
 ## Making a USB Lockbox
 
+### The quick way: `lockbox drive`
+
+Sealing and the unlock kit are separate. Use either one, or both:
+
+```sh
+lockbox drive                        # list mounted drives and what's on them
+lockbox drive seal USB --gen         # everything on USB → USB/USB.lbx, verified, originals shredded
+lockbox drive seal USB --keep        # same, but keep the originals
+lockbox drive kit USB                # lockbox for macOS, Linux, Windows + launchers + README
+lockbox drive seal USB --gen --kit   # both
+lockbox drive status USB             # vaults, kit, anything still unsealed
+```
+
+`drive seal` builds the vault on your computer first (it's ciphertext, so that's safe), copies it onto the drive and checks the copy's hash, and only then shreds the originals. If the drive is too full for both, it shreds first and keeps the vault safe in your temp folder if the copy fails. System files (`.Spotlight-V100`, `System Volume Information`, …), existing vaults and the kit are left alone. You type the drive's name to confirm; your system drive and home folder are refused.
+
+`drive kit` copies the running lockbox and downloads the other platforms from the matching GitHub release, checking each against the release's `checksums.txt`. Use `--offline` to copy only this computer's build.
+
+> Files that were stored on a flash drive as plaintext may survive in old blocks even after shredding. For long-held secrets, seal the drive, copy the vault off, reformat the drive, and copy the vault back. Data you lock straight onto the drive (below) never has this problem.
+
+### The manual way
+
 Turn any standard USB flash drive into a **self-contained, cross-platform cold-storage vault** that works on macOS, Linux, and Windows with zero software pre-installed — and stays decryptable decades from now with standard `age`.
 
 ### Step 1 — Choose & Format the USB Drive
@@ -324,6 +455,7 @@ Test that the binary **on the USB drive itself** can read and verify your vault 
 ```sh
 /Volumes/LOCKBOX/lockbox/lockbox.sh info /Volumes/LOCKBOX/vaults/cold-storage.lbx
 /Volumes/LOCKBOX/lockbox/lockbox.sh ls   /Volumes/LOCKBOX/vaults/cold-storage.lbx
+/Volumes/LOCKBOX/lockbox/lockbox.sh verify /Volumes/LOCKBOX/vaults/cold-storage.lbx   # decrypts every byte, writes nothing
 ```
 
 Then safely eject the drive (`diskutil eject /Volumes/LOCKBOX` on macOS or `umount` on Linux).
@@ -358,10 +490,10 @@ When you plug the drive into any macOS, Linux, or Windows computer:
 
 ### USB Lockbox Checklist
 - [ ] Formatted drive as **exFAT** (`LOCKBOX`)
-- [ ] Ran `make usb DEST=...` to install macOS/Linux/Windows binaries + `README.txt`
+- [ ] Ran `lockbox drive kit` (or `make usb DEST=...`) to install macOS/Linux/Windows binaries + `README.txt`
 - [ ] Encrypted directly to `vaults/*.lbx` (plaintext never copied to the USB)
 - [ ] Wrote passphrase / recovery key on paper stored **separately** from the USB drive
-- [ ] Verified with `lockbox.sh ls vaults/*.lbx` before ejecting
+- [ ] Verified with `lockbox.sh verify vaults/*.lbx` before ejecting
 - [ ] Kept a second identical USB copy off-site (3-2-1 backup rule)
 
 ---

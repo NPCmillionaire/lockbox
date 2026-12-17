@@ -24,6 +24,8 @@ type archiveOptions struct {
 	Excludes     []string
 	UseGitignore bool
 	Progress     *progressBar
+	// Skip, if set, drops entries (relSlash is relative to the source root).
+	Skip func(relSlash string, isDir bool) bool
 }
 
 type extractOptions struct {
@@ -178,6 +180,12 @@ func walkSource(src string, opts archiveOptions, fn func(p, relSlash string, inf
 		}
 		relSlash := filepath.ToSlash(rel)
 		if relSlash != "." {
+			if opts.Skip != nil && opts.Skip(relSlash, d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if matchesExclude(opts.Excludes, relSlash, d.IsDir()) {
 				if d.IsDir() {
 					return filepath.SkipDir
@@ -208,17 +216,33 @@ func walkSource(src string, opts archiveOptions, fn func(p, relSlash string, inf
 // Entries are stored under src's base name so unlocking recreates it.
 func writeArchive(w io.Writer, src string, opts archiveOptions) error {
 	src = filepath.Clean(src)
-	base := filepath.Base(src)
+	gz := newGzipWriter(w)
+	tw := tar.NewWriter(gz)
+	if err := appendTree(tw, src, filepath.Base(src), opts); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+func newGzipWriter(w io.Writer) *gzip.Writer {
 	gz := gzip.NewWriter(w)
 	// Strip host OS and wall-clock timestamp from gzip header.
 	gz.Header.ModTime = time.Unix(0, 0)
 	gz.Header.OS = 255
-	tw := tar.NewWriter(gz)
+	return gz
+}
 
-	err := walkSource(src, opts, func(p, relSlash string, info os.FileInfo) error {
+// appendTree writes src (a directory or file) into tw with entry names under
+// prefix (a slash path, e.g. "proj" or "proj/docs/new").
+func appendTree(tw *tar.Writer, src, prefix string, opts archiveOptions) error {
+	base := prefix
+	return walkSource(src, opts, func(p, relSlash string, info os.FileInfo) error {
 		mode := info.Mode()
 		if !mode.IsRegular() && !mode.IsDir() && mode&fs.ModeSymlink == 0 {
-			fmt.Fprintf(os.Stderr, "skipping special file: %s\n", p)
+			fmt.Fprintf(notices, "skipping special file: %s\n", p)
 			return nil
 		}
 		var link string
@@ -260,13 +284,6 @@ func writeArchive(w io.Writer, src string, opts archiveOptions) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if err := tw.Close(); err != nil {
-		return err
-	}
-	return gz.Close()
 }
 
 // validateSymlinkTarget ensures a symlink inside the archive cannot escape
@@ -406,7 +423,7 @@ func extractArchive(r io.Reader, dest string, opts extractOptions) (string, erro
 			}
 			links = append(links, link{hdr.Linkname, target})
 		default:
-			fmt.Fprintf(os.Stderr, "skipping unsupported entry: %s\n", hdr.Name)
+			fmt.Fprintf(notices, "skipping unsupported entry: %s\n", cleanText(hdr.Name))
 		}
 	}
 	for _, l := range links {
@@ -487,4 +504,44 @@ func catArchive(r io.Reader, want string, w io.Writer) error {
 		}
 	}
 	return fmt.Errorf("file %q not found in vault", want)
+}
+
+// previewArchive reads every entry of a tar.gz stream in memory, keeping up to
+// perFile bytes of each regular file (and at most total bytes overall). Nothing
+// is written to disk.
+func previewArchive(r io.Reader, perFile, total int64) ([]archiveEntry, map[string][]byte, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, nil, fmt.Errorf("not a lockbox archive: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var entries []archiveEntry
+	data := map[string][]byte{}
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		entries = append(entries, archiveEntry{
+			Name:     hdr.Name,
+			Size:     hdr.Size,
+			Mode:     fs.FileMode(hdr.Mode),
+			ModTime:  hdr.ModTime,
+			Typeflag: hdr.Typeflag,
+			Linkname: hdr.Linkname,
+		})
+		if hdr.Typeflag == tar.TypeReg && total > 0 {
+			b, err := io.ReadAll(io.LimitReader(tr, min(perFile, total)))
+			if err != nil {
+				return nil, nil, err
+			}
+			data[hdr.Name] = b
+			total -= int64(len(b))
+		}
+	}
+	return entries, data, nil
 }

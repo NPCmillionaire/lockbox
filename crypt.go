@@ -19,6 +19,8 @@ import (
 
 const ext = ".lbx"
 
+var errWrongKey = errors.New("wrong passphrase or key")
+
 // sealTo archives src, encrypts it to recipients, and writes it atomically to out.
 // If verifyIDs is non-empty, it decrypts the result and checks its SHA-256 matches
 // the plaintext stream before renaming into place.
@@ -98,7 +100,7 @@ func decryptReader(src io.Reader, ids []age.Identity) (io.Reader, error) {
 	if err != nil {
 		var nm *age.NoIdentityMatchError
 		if errors.As(err, &nm) {
-			return nil, errors.New("wrong passphrase or key")
+			return nil, errWrongKey
 		}
 		return nil, err
 	}
@@ -127,7 +129,7 @@ func openSealed(src io.Reader, ids []age.Identity, destDir string, opts extractO
 	}
 	final := filepath.Join(destDir, top)
 	if _, err := os.Lstat(final); err == nil {
-		return "", fmt.Errorf("%s already exists; move it or use -o", final)
+		return "", withHint(fmt.Errorf("%s already exists", final), "move it out of the way, or extract somewhere else with -o <dir>")
 	}
 	if err := os.Rename(filepath.Join(tmp, top), final); err != nil {
 		return "", err
@@ -267,9 +269,9 @@ func readPassphrasePrompt(prompt, confirmPrompt string, confirm bool, envVar str
 	}
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return "", fmt.Errorf("no terminal for passphrase; set %s", envVar)
+		return "", withHint(errors.New("no terminal to read a passphrase from"), "set "+envVar+" for non-interactive use")
 	}
-	fmt.Fprint(os.Stderr, prompt)
+	fmt.Fprint(os.Stderr, pe.paint(sAccent, "› ")+prompt)
 	p, err := term.ReadPassword(fd)
 	fmt.Fprintln(os.Stderr)
 	if err != nil {
@@ -279,21 +281,25 @@ func readPassphrasePrompt(prompt, confirmPrompt string, confirm bool, envVar str
 		return string(p), nil
 	}
 	if len(p) < 8 {
-		return "", errors.New("passphrase must be at least 8 characters (or use --gen)")
+		return "", withHint(errors.New("passphrase must be at least 8 characters"), "or pass --gen to have lockbox generate a strong one")
 	}
-	fmt.Fprint(os.Stderr, confirmPrompt)
+	fmt.Fprint(os.Stderr, pe.paint(sAccent, "› ")+confirmPrompt)
 	p2, err := term.ReadPassword(fd)
 	fmt.Fprintln(os.Stderr)
 	if err != nil {
 		return "", err
 	}
 	if string(p) != string(p2) {
-		return "", errors.New("passphrases don't match")
+		return "", errors.New("passphrases don't match; nothing was changed")
 	}
 	return string(p), nil
 }
 
 func passKeys(pass string) (age.Recipient, age.Identity, error) {
+	pass, err := mixKeyfile(pass)
+	if err != nil {
+		return nil, nil, err
+	}
 	r, err := age.NewScryptRecipient(pass)
 	if err != nil {
 		return nil, nil, err
@@ -303,4 +309,14 @@ func passKeys(pass string) (age.Recipient, age.Identity, error) {
 		return nil, nil, err
 	}
 	return r, id, nil
+}
+
+// previewVault decrypts src in memory and returns its entries plus the leading
+// bytes of each file, for browsing without writing plaintext to disk.
+func previewVault(src io.Reader, ids []age.Identity) ([]archiveEntry, map[string][]byte, error) {
+	dec, err := decryptReader(src, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	return previewArchive(dec, 256<<10, 64<<20)
 }

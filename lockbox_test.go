@@ -465,7 +465,7 @@ func TestOverwriteDestroysContent(t *testing.T) {
 	orig := bytes.Repeat([]byte("SECRET"), 100000)
 	must(t, os.WriteFile(p, orig, 0o600))
 
-	must(t, overwrite(p, int64(len(orig)), 2))
+	must(t, overwrite(p, int64(len(orig)), 2, nil))
 	st, _ := os.Stat(p)
 	if st.Size() != 0 {
 		t.Fatalf("not truncated: %d", st.Size())
@@ -489,7 +489,7 @@ func TestShredTree(t *testing.T) {
 
 	plan, err := planShred(root)
 	must(t, err)
-	must(t, plan.run(1, &bytes.Buffer{}))
+	must(t, plan.run(1, nil))
 	if _, err := os.Lstat(root); !os.IsNotExist(err) {
 		t.Fatalf("root still exists: %v", err)
 	}

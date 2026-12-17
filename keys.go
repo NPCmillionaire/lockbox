@@ -35,8 +35,54 @@ func inspectHeader(path string) (*vaultHeader, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return parseHeader(f)
+}
 
-	sc := bufio.NewScanner(io.LimitReader(f, 128<<10))
+// hasScrypt reports whether the vault is passphrase-locked.
+func (vh *vaultHeader) hasScrypt() bool {
+	for _, r := range vh.Recipients {
+		if r.Type == "scrypt" {
+			return true
+		}
+	}
+	return false
+}
+
+// kind summarises the recipients, e.g. "passphrase" or "2× ssh-ed25519".
+func (vh *vaultHeader) kind() string {
+	if len(vh.Recipients) == 0 {
+		return "unknown"
+	}
+	counts := map[string]int{}
+	var order []string
+	for _, r := range vh.Recipients {
+		label := r.Type
+		switch r.Type {
+		case "scrypt":
+			label = "passphrase"
+		case "X25519":
+			label = "X25519 key"
+		case "mlkem768x25519":
+			label = "post-quantum key"
+		}
+		if counts[label] == 0 {
+			order = append(order, label)
+		}
+		counts[label]++
+	}
+	var parts []string
+	for _, label := range order {
+		if counts[label] > 1 {
+			parts = append(parts, fmt.Sprintf("%d× %s", counts[label], label))
+		} else {
+			parts = append(parts, label)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func parseHeader(r io.Reader) (*vaultHeader, error) {
+	sc := bufio.NewScanner(io.LimitReader(r, 128<<10))
 	if !sc.Scan() || !strings.HasPrefix(sc.Text(), "age-encryption.org/") {
 		return nil, errors.New("not a lockbox file")
 	}
@@ -79,35 +125,7 @@ func headerKind(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(vh.Recipients) == 0 {
-		return "unknown", nil
-	}
-	counts := map[string]int{}
-	var order []string
-	for _, r := range vh.Recipients {
-		label := r.Type
-		switch r.Type {
-		case "scrypt":
-			label = "passphrase"
-		case "X25519":
-			label = "X25519 key"
-		case "mlkem768x25519":
-			label = "post-quantum key"
-		}
-		if counts[label] == 0 {
-			order = append(order, label)
-		}
-		counts[label]++
-	}
-	var parts []string
-	for _, label := range order {
-		if counts[label] > 1 {
-			parts = append(parts, fmt.Sprintf("%d× %s", counts[label], label))
-		} else {
-			parts = append(parts, label)
-		}
-	}
-	return strings.Join(parts, ", "), nil
+	return vh.kind(), nil
 }
 
 // parseRecipientArg parses a single -r argument:
@@ -286,15 +304,21 @@ func loadIdentityFile(path string) ([]age.Identity, error) {
 	return parsed, nil
 }
 
+// sshPassPrompt, when set (by the TUI), asks for an SSH key passphrase.
+var sshPassPrompt func(keyPath string) ([]byte, error)
+
 func readSSHKeyPassphrase(keyPath string) ([]byte, error) {
 	if p := os.Getenv("LOCKBOX_SSH_PASSPHRASE"); p != "" {
 		return []byte(p), nil
+	}
+	if sshPassPrompt != nil {
+		return sshPassPrompt(keyPath)
 	}
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return nil, fmt.Errorf("SSH key %s is encrypted; set LOCKBOX_SSH_PASSPHRASE or run interactively", keyPath)
 	}
-	fmt.Fprintf(os.Stderr, "Passphrase for %s: ", keyPath)
+	fmt.Fprintf(os.Stderr, "%sPassphrase for %s: ", pe.paint(sAccent, "› "), keyPath)
 	p, err := term.ReadPassword(fd)
 	fmt.Fprintln(os.Stderr)
 	return p, err
@@ -326,7 +350,7 @@ func generateKeyFile(outPath string, pq bool, force bool) (pub string, secretTex
 	}
 	if !force {
 		if _, err := os.Lstat(outPath); err == nil {
-			return "", "", fmt.Errorf("%s already exists (pass -f to overwrite)", outPath)
+			return "", "", withHint(fmt.Errorf("%s already exists", outPath), "pass -f to overwrite it, or choose another path with -o")
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
